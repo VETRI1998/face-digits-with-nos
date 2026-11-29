@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixel Portrait</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #050507; overflow: hidden;
+    font-family: system-ui, sans-serif; color: #fff; user-select: none; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #scan { position: fixed; inset: 0; pointer-events: none; opacity: .5;
+    background: repeating-linear-gradient(to bottom, rgba(0,0,0,.22) 0 1px, transparent 1px 3px); }
+  .panel { position: fixed; background: rgba(0,0,0,.65); backdrop-filter: blur(6px);
+    border-radius: 18px; padding: 8px 14px; font-size: 13px; z-index: 5; }
+  #ui { left: 56px; bottom: 16px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center;
+    max-width: calc(100vw - 300px); }
+  #ui label { display: flex; gap: 8px; align-items: center; }
+  #ui input[type=file] { display: none; }
+  button, .btn { background: #fff; color: #000; border: 0; border-radius: 999px;
+    padding: 5px 12px; font-size: 12px; cursor: pointer; }
+  button:active { background: #9ef; }
+  #pad { right: 16px; bottom: 16px; display: grid; gap: 8px; justify-items: center; padding: 12px 14px; }
+  #pad .row { display: flex; gap: 6px; align-items: center; }
+  #pad .sq { width: 38px; height: 38px; padding: 0; font-size: 18px; border-radius: 10px; }
+  #pad .lbl { font-size: 11px; color: #bbb; text-transform: uppercase; letter-spacing: .08em; }
+  #readout { font-size: 12px; color: #9ef; }
+  #toggle { position: fixed; left: 16px; bottom: 16px; width: 34px; height: 34px; padding: 0;
+    border-radius: 50%; z-index: 7; font-size: 16px; }
+  body.hidden .panel { display: none; }
+  #hint { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 6;
+    background: rgba(0,0,0,.75); padding: 10px 18px; border-radius: 14px; font-size: 15px;
+    text-align: center; max-width: 90vw; display: none; pointer-events: none; }
+  #hint code { font-size: 12px; color: #9ef; white-space: pre; }
+  .dot { position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+    border: 2px solid #0f0; box-shadow: 0 0 6px #0f0; pointer-events: none; z-index: 6; }
+  #msg { position: fixed; inset: 0; display: none; place-items: center; text-align: center;
+    color: #aaa; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="scan"></div>
+<div id="hint"></div>
+<div id="msg">Photo not found.<br>Check the file name in CONFIG, or use "Choose photo" below.</div>
+
+<button id="toggle" title="Show / hide controls (H)">&#9881;</button>
+
+<div id="ui" class="panel">
+  <label class="btn">Choose photo<input type="file" id="file" accept="image/*"></label>
+  <label>Char size <input type="range" id="size" min="3" max="14" value="5"></label>
+  <label>Contrast <input type="range" id="contrast" min="8" max="20" value="13"></label>
+  <label>Bright <input type="range" id="bright" min="10" max="25" value="15"></label>
+  <label>Glow <input type="range" id="glowamt" min="0" max="10" value="5"></label>
+  <label>Wave <input type="range" id="wave" min="0" max="10" value="3"></label>
+  <label>Blink size <input type="range" id="blinksize" min="6" max="18" value="10"></label>
+  <button id="blinknow">Blink now</button>
+  <button id="seteyes">Set eyes</button>
+  <button id="replay">Replay</button>
+  <button id="copy">Copy settings</button>
+</div>
+
+<div id="pad" class="panel">
+  <div class="lbl">Move photo</div>
+  <div class="row"><button class="sq" data-act="up" title="Up">&#9650;</button></div>
+  <div class="row">
+    <button class="sq" data-act="left" title="Left">&#9664;</button>
+    <button class="sq" data-act="down" title="Down">&#9660;</button>
+    <button class="sq" data-act="right" title="Right">&#9654;</button>
+  </div>
+  <div class="lbl">Angle</div>
+  <div class="row">
+    <button class="sq" data-act="rotl" title="Rotate left ([)">&#10226;</button>
+    <button class="sq" data-act="rotr" title="Rotate right (])">&#10227;</button>
+  </div>
+  <div class="lbl">Zoom</div>
+  <div class="row">
+    <button class="sq" data-act="zout" title="Zoom out (-)">&minus;</button>
+    <button class="sq" data-act="zin" title="Zoom in (=)">+</button>
+  </div>
+  <div id="readout"></div>
+  <button id="resetview">Reset view</button>
+</div>
+
+<script>
+// ====== SETTINGS: change these ======
+const CONFIG = {
+  image: 'ash.png',  // your photo file name (same folder as index.html)
+  cell: 5,              // character size in px (smaller = MORE detail, try 3 or 4)
+  contrast: 1.3,        // 1 = normal, higher = punchier
+  wave: 3,              // slow wave strength (0 = off, 10 = strong)
+  focusX: 0.5,          // starting crop: 0 = left, 0.5 = centre, 1 = right
+  focusY: 0.3,          // starting crop: 0 = top (faces), 0.5 = centre, 1 = bottom
+  brightness: 1.5,      // 1 = original, higher = brighter characters (try 1.3 to 2)
+  glow: 5,              // soft light spread around the portrait (0 = off, 10 = strong)
+  ripple: 9,            // strength of the cursor waves (0 = off, 14 = strong)
+  bg: '#050507',
+  view: null,           // use "Copy settings" then paste here, e.g. view: {"x":0,"y":0.05,"rot":-3,"zoom":1.1}
+  eyes: null            // paste after clicking the eyes, e.g. eyes: [[0.43,0.31],[0.58,0.30]]
+};
+// =====================================
+
+const RAMP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+const GLYPHS = '01{}[]<>/\\|=+*#@$%&ABCDEFXYZ';
+const INTRO = 1.9, FADE = 0.6;
+const LASH = '#2a1613';
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const mk = () => { const c = document.createElement('canvas'); return [c, c.getContext('2d')]; };
+const [base, bctx] = mk(), [scene, sctx] = mk(), [scene2, s2] = mk(), [scene3, s3] = mk(), [glow, gctx] = mk(), [pc, pctx] = mk();
+const [off, octx] = (() => { const c = document.createElement('canvas'); return [c, c.getContext('2d', { willReadFrequently: true })]; })();
+const msg = document.getElementById('msg'), hint = document.getElementById('hint'), readout = document.getElementById('readout');
+
+let img = new Image(), iw = 0, ih = 0, imgKey = '';
+let cells = [], eyes = [], eyePts = null, calibrating = false, clicks = [], dots = [];
+let cell = CONFIG.cell, contrast = CONFIG.contrast, blinkScale = 1, waveAmp = CONFIG.wave * 0.9;
+let bright = CONFIG.brightness, glowAmt = CONFIG.glow / 10;
+let W = innerWidth, H = innerHeight, cols = 0, rows = 0;
+let view = { x: 0, y: 0, rot: 0, zoom: 1 }, bv = null, dirty = false, dirtyTimer = 0;
+let start = performance.now(), pimg, pbuf;
+const dpr = Math.min(window.devicePixelRatio || 1, 2);
+const mouse = { x: -9999, y: -9999 };
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const fontFor = () => `bold ${cell * 1.2}px "Courier New", monospace`;
+
+// ---------- photo placement (move / rotate / zoom) ----------
+function layoutOf(v) {
+  const k = Math.max(W / iw, H / ih) * v.zoom, r = v.rot * Math.PI / 180;
+  return { k, r, c: Math.cos(r), s: Math.sin(r), ox: W / 2 + v.x * W, oy: H / 2 + v.y * H };
+}
+const imgToScreen = (L, px, py) => {
+  const qx = (px - iw / 2) * L.k, qy = (py - ih / 2) * L.k;
+  return { x: L.ox + L.c * qx - L.s * qy, y: L.oy + L.s * qx + L.c * qy };
+};
+const screenToImg = (L, sx, sy) => {
+  const dx = sx - L.ox, dy = sy - L.oy;
+  return { x: (L.c * dx + L.s * dy) / L.k + iw / 2, y: (-L.s * dx + L.c * dy) / L.k + ih / 2 };
+};
+function applyL(g, L) { g.translate(L.ox, L.oy); g.rotate(L.r); g.scale(L.k, L.k); g.translate(-iw / 2, -ih / 2); }
+function defaultView() {
+  const k = Math.max(innerWidth / iw, innerHeight / ih);
+  return { x: (0.5 - CONFIG.focusX) * (iw * k - innerWidth) / innerWidth,
+           y: (0.5 - CONFIG.focusY) * (ih * k - innerHeight) / innerHeight, rot: 0, zoom: 1 };
+}
+
+// ---------- build the character grid ----------
+function build() {
+  W = innerWidth; H = innerHeight;
+  for (const c of [cv, base, scene, scene2, scene3]) { c.width = W * dpr; c.height = H * dpr; }
+  for (const g of [ctx, bctx, sctx, s2]) g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  pc.width = W; pc.height = H;
+  pimg = pctx.createImageData(W, H); pbuf = new Uint32Array(pimg.data.buffer);
+  cells = []; eyes = [];
+  if (!iw) return;
+
+  bv = layoutOf(view);
+  cols = Math.ceil(W / cell); rows = Math.ceil(H / cell);
+  off.width = cols; off.height = rows;
+  octx.setTransform(1, 0, 0, 1, 0, 0); octx.clearRect(0, 0, cols, rows);
+  octx.imageSmoothingQuality = 'high';
+  octx.setTransform(1 / cell, 0, 0, 1 / cell, 0, 0);
+  applyL(octx, bv); octx.drawImage(img, 0, 0);
+  octx.setTransform(1, 0, 0, 1, 0, 0);
+  const d = octx.getImageData(0, 0, cols, rows).data;
+  const n = cols * rows;
+
+  const lum = new Float32Array(n), cov = new Uint8Array(n), hist = new Uint32Array(256);
+  let cnt = 0;
+  for (let i = 0; i < n; i++) {
+    if (d[i*4+3] < 200) continue;                       // empty corner (after rotating)
+    cov[i] = 1; cnt++;
+    const l = (0.299 * d[i*4] + 0.587 * d[i*4+1] + 0.114 * d[i*4+2]) / 255;
+    lum[i] = l; hist[(l * 255) | 0]++;
+  }
+  let acc = 0, lo = 0, hi = 255;
+  for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= cnt * 0.02) { lo = i; break; } }
+  acc = 0;
+  for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc >= cnt * 0.02) { hi = i; break; } }
+  lo /= 255; hi = Math.max(hi / 255, lo + 0.1);
+
+  bctx.clearRect(0, 0, W, H);
+  bctx.font = fontFor(); bctx.textAlign = 'center'; bctx.textBaseline = 'middle';
+  build.spread = Math.min(W, H) * 0.9;
+
+  for (let i = 0; i < n; i++) {
+    const x = (i % cols) * cell + cell / 2, y = ((i / cols) | 0) * cell + cell / 2;
+    let nl = 0, r = 0, g = 0, b = 0;
+    if (cov[i]) {
+      const l = lum[i];
+      nl = clamp((l - lo) / (hi - lo), 0, 1);
+      nl = clamp(0.5 + (nl - 0.5) * contrast, 0, 1);
+      nl = Math.pow(nl, 1 / bright);                       // lift the brightness
+      const gain = l > 0.01 ? clamp(nl / l, 0.7, 3.2) : 1;
+      r = clamp(d[i*4] * gain, 0, 255) | 0; g = clamp(d[i*4+1] * gain, 0, 255) | 0; b = clamp(d[i*4+2] * gain, 0, 255) | 0;
+    }
+    const c = { x, y, r, g, b, lum: nl, a: 0.85 + 0.15 * nl,
+      ch: RAMP[Math.round(nl * (RAMP.length - 1))], col: `rgb(${r},${g},${b})`,
+      dl: Math.random() * 0.7, ox: (Math.random() - .5) * 2, oy: (Math.random() - .5) * 2 };
+    cells.push(c);
+    if (nl < 0.03) continue;
+    bctx.globalAlpha = c.a; bctx.fillStyle = c.col; bctx.fillText(c.ch, x, y);
+  }
+  bctx.globalAlpha = 1;
+  // soft halo: a blurred, brightened, tiny copy of the portrait
+  glow.width = Math.max(8, Math.ceil(W / 10)); glow.height = Math.max(8, Math.ceil(H / 10));
+  gctx.clearRect(0, 0, glow.width, glow.height);
+  gctx.imageSmoothingQuality = 'high';
+  if ('filter' in gctx) gctx.filter = 'blur(2px) brightness(2.4) saturate(1.25)';
+  gctx.drawImage(base, 0, 0, glow.width, glow.height);
+  gctx.filter = 'none';
+  setupEyes();
+}
+
+// ---------- eye blink geometry ----------
+function setupEyes() {
+  eyes = [];
+  if (!eyePts || !cells.length) return;
+  const P = eyePts.map(([fx, fy]) => imgToScreen(bv, fx * iw, fy * ih)).sort((a, b) => a.x - b.x);
+  const dx = P[1].x - P[0].x, dy = P[1].y - P[0].y, D = Math.hypot(dx, dy), th = Math.atan2(dy, dx);
+  const cs = Math.cos(th), sn = Math.sin(th);
+  const rx = D * 0.26 * blinkScale, ry = rx * 0.5;
+  for (const p of P) {
+    const e = { rx, ry, list: [] }, R = Math.max(rx, ry) * 2.6;
+    let sr = 0, sg = 0, sb = 0, cnt = 0;
+    const x0 = clamp(Math.floor((p.x - R) / cell), 0, cols - 1), x1 = clamp(Math.ceil((p.x + R) / cell), 0, cols - 1);
+    const y0 = clamp(Math.floor((p.y - R) / cell), 0, rows - 1), y1 = clamp(Math.ceil((p.y + R) / cell), 0, rows - 1);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const c = cells[y * cols + x], ddx = c.x - p.x, ddy = c.y - p.y;
+      const lx = cs * ddx + sn * ddy, ly = -sn * ddx + cs * ddy;
+      if (Math.abs(lx) < rx * 0.9 && ly > ry * 1.5 && ly < ry * 2.3) { sr += c.r; sg += c.g; sb += c.b; cnt++; }
+      if ((lx / (rx * 1.15)) ** 2 + (ly / (ry * 1.3)) ** 2 <= 1 && ly >= -ry * 1.05) e.list.push({ c, lx, ly });
+    }
+    const k = cnt ? 1 / cnt : 0;
+    const R0 = cnt ? sr * k : 200, G0 = cnt ? sg * k : 150, B0 = cnt ? sb * k : 130;
+    const sl = (0.299 * R0 + 0.587 * G0 + 0.114 * B0) / 255;
+    e.bg = `rgb(${R0 * 0.3 | 0},${G0 * 0.3 | 0},${B0 * 0.3 | 0})`;
+    for (const m of e.list) {
+      const li = clamp(sl + (Math.random() - .5) * 0.12, 0, 1);
+      m.ch = RAMP[Math.round(li * (RAMP.length - 1))];
+      m.col = `rgb(${Math.min(255, R0 * 1.05) | 0},${Math.min(255, G0 * 1.05) | 0},${Math.min(255, B0 * 1.05) | 0})`;
+    }
+    eyes.push(e);
+  }
+}
+
+let blinkT0 = -1, nextBlink = INTRO + FADE + 0.8, dbl = false;
+function blinkAmount(t) {
+  const CLOSE = 0.09, HOLD = 0.05, OPEN = 0.17, T = CLOSE + HOLD + OPEN;
+  if (blinkT0 < 0) {
+    if (t < nextBlink) return 0;
+    blinkT0 = t; dbl = Math.random() < 0.2;
+  }
+  const d = t - blinkT0; let b;
+  if (d < CLOSE) b = d / CLOSE;
+  else if (d < CLOSE + HOLD) b = 1;
+  else if (d < T) b = 1 - (d - CLOSE - HOLD) / OPEN;
+  else { blinkT0 = -1; nextBlink = t + (dbl ? 0.12 : 2.2 + Math.random() * 2.6); if (dbl) dbl = false; return 0; }
+  return b * b * (3 - 2 * b);
+}
+
+function drawBlink(g, b) {
+  g.font = fontFor(); g.textAlign = 'center'; g.textBaseline = 'middle';
+  const band = cell;
+  for (const e of eyes) for (const m of e.list) {
+    const u = m.lx / e.rx;
+    const yL = -e.ry + b * e.ry * 2.05 + b * 0.28 * e.ry * (1 - u * u);
+    let skin;
+    if (m.ly < yL - band) skin = true; else if (m.ly <= yL + band * 0.35) skin = false; else continue;
+    const c = m.c;
+    g.globalAlpha = 1; g.fillStyle = e.bg; g.fillRect(c.x - cell / 2, c.y - cell / 2, cell, cell);
+    if (skin) { g.globalAlpha = 0.92; g.fillStyle = m.col; g.fillText(m.ch, c.x, c.y); }
+    else { g.globalAlpha = 1; g.fillStyle = LASH; g.fillText('@', c.x, c.y); }
+  }
+  g.globalAlpha = 1;
+}
+
+// ---------- cursor waves: rings spread out from the cursor like water ----------
+const TS = 8, SPEED = 240, LIFE = 2.2, LAM = 64;
+let ripples = [], lastRip = { x: -1e4, y: -1e4, t: 0 }, tiles = null;
+function spawnRipple(x, y) {
+  const now = performance.now();
+  if (now - lastRip.t < 90 || Math.hypot(x - lastRip.x, y - lastRip.y) < 26) return;
+  ripples.push({ x, y, t0: now / 1000 }); lastRip = { x, y, t: now };
+  if (ripples.length > 7) ripples.shift();
+}
+function drawRipples(g, tnow) {
+  ripples = ripples.filter(r => tnow - r.t0 < LIFE);
+  if (!ripples.length || CONFIG.ripple <= 0) return;
+  const tx = Math.ceil(W / TS), ty = Math.ceil(H / TS);
+  if (!tiles || tiles.n !== tx * ty)
+    tiles = { n: tx * ty, dx: new Float32Array(tx * ty), dy: new Float32Array(tx * ty), hit: new Uint8Array(tx * ty), list: [] };
+  const band = LAM * 1.6, sig = LAM * 0.6;
+  for (const r of ripples) {
+    const age = Math.max(0, tnow - r.t0), R = SPEED * age, amp = CONFIG.ripple * Math.pow(1 - age / LIFE, 1.5);
+    if (amp < 0.2) continue;
+    const x0 = Math.max(0, Math.floor((r.x - R - band) / TS)), x1 = Math.min(tx - 1, Math.ceil((r.x + R + band) / TS));
+    const y0 = Math.max(0, Math.floor((r.y - R - band) / TS)), y1 = Math.min(ty - 1, Math.ceil((r.y + R + band) / TS));
+    for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
+      const px = i * TS + TS / 2 - r.x, py = j * TS + TS / 2 - r.y, d = Math.hypot(px, py), e = d - R;
+      if (e > band || e < -band) continue;
+      const m = amp * Math.sin(6.2832 * e / LAM) * Math.exp(-(e * e) / (sig * sig));
+      const k = j * tx + i;
+      if (!tiles.hit[k]) { tiles.hit[k] = 1; tiles.list.push(k); }
+      const inv = d > 0.001 ? m / d : 0;
+      tiles.dx[k] += px * inv; tiles.dy[k] += py * inv;
+    }
+  }
+  if (tiles.list.length) {
+    s3.drawImage(scene, 0, 0);                       // untouched copy to sample from
+    for (const k of tiles.list) {
+      const x = (k % tx) * TS, y = ((k / tx) | 0) * TS;
+      g.drawImage(scene3, Math.round((x - tiles.dx[k]) * dpr), Math.round((y - tiles.dy[k]) * dpr),
+                  TS * dpr, TS * dpr, x, y, TS, TS);
+      tiles.dx[k] = 0; tiles.dy[k] = 0; tiles.hit[k] = 0;
+    }
+    tiles.list.length = 0;
+  }
+  g.save(); g.globalCompositeOperation = 'lighter';  // a little light on the wave crests
+  for (const r of ripples) {
+    const age = Math.max(0, tnow - r.t0), f = Math.pow(1 - age / LIFE, 1.5);
+    g.strokeStyle = `rgba(255,225,205,${0.07 * f})`; g.lineWidth = LAM * 0.5;
+    g.beginPath(); g.arc(r.x, r.y, SPEED * age, 0, 6.2832); g.stroke();
+  }
+  g.restore();
+}
+
+// ---------- intro: noisy dots gather into the portrait ----------
+function drawParticles(t) {
+  pbuf.fill(0);
+  const sz = Math.max(2, Math.round(cell * 0.8)), spread = build.spread;
+  for (const c of cells) {
+    if (c.lum < 0.03) continue;
+    const p = clamp((t - c.dl) / 1.1, 0, 1), e = 1 - Math.pow(1 - p, 3), k = (1 - e) * (1 - e);
+    const x = (c.x - sz / 2 + k * spread * c.ox) | 0, y = (c.y - sz / 2 + k * spread * c.oy) | 0;
+    if (x < 0 || y < 0 || x + sz > W || y + sz > H) continue;
+    const f = 1 + (1 - e) * 0.7;
+    const col = (255 << 24) | (Math.min(255, c.b * f) << 16) | (Math.min(255, c.g * f) << 8) | Math.min(255, c.r * f);
+    for (let yy = 0; yy < sz; yy++) { const row = (y + yy) * W + x; for (let xx = 0; xx < sz; xx++) pbuf[row + xx] = col; }
+  }
+  pctx.putImageData(pimg, 0, 0);
+}
+
+// ---------- slow wave: strips of the picture drift sideways, then up/down ----------
+function waveBlit(t, A) {
+  ctx.globalAlpha = 1; ctx.fillStyle = CONFIG.bg; ctx.fillRect(0, 0, W, H);
+  if (A < 0.05) { ctx.drawImage(scene, 0, 0, W, H); return; }
+  s2.globalAlpha = 1; s2.fillStyle = CONFIG.bg; s2.fillRect(0, 0, W, H);
+  const sh = 3;
+  for (let y = 0; y < H; y += sh) {
+    const h = Math.min(sh, H - y);
+    const dx = A * (Math.sin(y * 0.011 + t * 0.55) + 0.5 * Math.sin(y * 0.023 - t * 0.38));
+    s2.drawImage(scene, 0, y * dpr, W * dpr, h * dpr, Math.round(dx * dpr) / dpr, y, W, h);
+  }
+  const B = A * 0.7;
+  for (let x = 0; x < W; x += sh) {
+    const w = Math.min(sh, W - x);
+    const dy = B * (Math.sin(x * 0.009 - t * 0.5) + 0.5 * Math.sin(x * 0.021 + t * 0.33));
+    ctx.drawImage(scene2, x * dpr, 0, w * dpr, H * dpr, x, Math.round(dy * dpr) / dpr, w, H);
+  }
+}
+
+// ---------- main loop ----------
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!cells.length) return;
+  ctx.globalAlpha = 1; ctx.fillStyle = CONFIG.bg; ctx.fillRect(0, 0, W, H);
+
+  if (calibrating) {                              // show the real photo so you can click the eyes
+    ctx.save(); applyL(ctx, layoutOf(view)); ctx.drawImage(img, 0, 0); ctx.restore();
+    return;
+  }
+  const t = (now - start) / 1000;
+  if (t < INTRO + FADE) {
+    drawParticles(t);
+    const f = t < INTRO ? 0 : (t - INTRO) / FADE;
+    ctx.imageSmoothingEnabled = false;
+    ctx.globalAlpha = 1 - f; ctx.drawImage(pc, 0, 0, W, H);
+    ctx.globalAlpha = f;     ctx.drawImage(base, 0, 0, W, H);
+    ctx.globalAlpha = 1;
+    return;
+  }
+
+  sctx.globalAlpha = 1; sctx.fillStyle = CONFIG.bg; sctx.fillRect(0, 0, W, H);
+  sctx.save();
+  if (dirty) {                                    // live preview while you press the buttons
+    const Lc = layoutOf(view);
+    sctx.translate(Lc.ox, Lc.oy); sctx.rotate(Lc.r - bv.r);
+    sctx.scale(Lc.k / bv.k, Lc.k / bv.k); sctx.translate(-bv.ox, -bv.oy);
+  }
+  if (glowAmt > 0) {                              // light spreading behind the portrait
+    sctx.globalCompositeOperation = 'lighter'; sctx.globalAlpha = glowAmt * 0.6;
+    sctx.drawImage(glow, 0, 0, W, H);
+    sctx.globalCompositeOperation = 'source-over'; sctx.globalAlpha = 1;
+  }
+  sctx.drawImage(base, 0, 0, W, H);
+  if (glowAmt > 0) {                              // and a little bloom on top
+    sctx.globalCompositeOperation = 'lighter'; sctx.globalAlpha = glowAmt * 0.3;
+    sctx.drawImage(glow, 0, 0, W, H);
+    sctx.globalCompositeOperation = 'source-over'; sctx.globalAlpha = 1;
+  }
+  sctx.restore();
+  if (!dirty) {
+    const b = blinkAmount(t);
+    if (b > 0.03 && eyes.length) drawBlink(sctx, b);
+    drawRipples(sctx, now / 1000);
+  }
+  const ramp = clamp((t - INTRO - FADE) / 2.5, 0, 1);
+  waveBlit(now / 1000, waveAmp * ramp);
+}
+
+// ---------- eye calibration (two clicks) ----------
+function showHint(html) { hint.innerHTML = html; hint.style.display = html ? 'block' : 'none'; }
+function clearDots() { dots.forEach(d => d.remove()); dots = []; }
+function startCalibration() {
+  calibrating = true; clicks = []; clearDots();
+  showHint('Click the <b>centre of the LEFT eye</b> (pupil)<br><small>Press Esc to skip the blink</small>');
+}
+const readLS = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+const writeLS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
+cv.addEventListener('click', e => {
+  if (!calibrating) return;
+  const p = screenToImg(layoutOf(view), e.clientX, e.clientY);
+  clicks.push([+(p.x / iw).toFixed(4), +(p.y / ih).toFixed(4)]);
+  const dot = document.createElement('div'); dot.className = 'dot';
+  dot.style.left = e.clientX + 'px'; dot.style.top = e.clientY + 'px';
+  document.body.appendChild(dot); dots.push(dot);
+  if (clicks.length === 1) { showHint('Now click the <b>centre of the RIGHT eye</b>'); return; }
+  eyePts = clicks; calibrating = false; clearDots();
+  writeLS('eyes:' + imgKey, eyePts);
+  if (dirty) commit(); else setupEyes();
+  restart();
+  showHint('Eyes saved. Use <b>Copy settings</b> to keep them permanently.');
+  setTimeout(() => { if (!calibrating) showHint(''); }, 6000);
+});
+
+// ---------- move / rotate / zoom buttons ----------
+function updateReadout() {
+  readout.textContent = `${view.rot.toFixed(1)}\u00B0 \u00B7 zoom ${view.zoom.toFixed(2)}`;
+}
+function markDirty() {
+  dirty = true; updateReadout();
+  clearTimeout(dirtyTimer); dirtyTimer = setTimeout(commit, 250);
+}
+function commit() {
+  clearTimeout(dirtyTimer);
+  build(); dirty = false;
+  writeLS('view:' + imgKey, view);
+}
+function nudge(mx, my, r, z) {
+  view.x += mx * 6 / W; view.y += my * 6 / H;
+  view.rot = clamp(view.rot + r * 0.25, -180, 180);
+  view.zoom = clamp(view.zoom * (1 + z * 0.006), 0.4, 5);
+  markDirty();
+}
+const ACT = {
+  left: () => nudge(-1, 0, 0, 0), right: () => nudge(1, 0, 0, 0),
+  up: () => nudge(0, -1, 0, 0),   down: () => nudge(0, 1, 0, 0),
+  rotl: () => nudge(0, 0, -1, 0), rotr: () => nudge(0, 0, 1, 0),
+  zin: () => nudge(0, 0, 0, 1),   zout: () => nudge(0, 0, 0, -1)
+};
+document.querySelectorAll('#pad [data-act]').forEach(b => {
+  let iv = null;
+  const stop = () => { clearInterval(iv); iv = null; };
+  b.addEventListener('pointerdown', e => {
+    e.preventDefault(); ACT[b.dataset.act]();
+    clearInterval(iv); iv = setInterval(ACT[b.dataset.act], 55);
+    if (b.setPointerCapture) b.setPointerCapture(e.pointerId);
+  });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => b.addEventListener(ev, stop));
+});
+document.getElementById('resetview').onclick = () => { view = defaultView(); markDirty(); };
+
+addEventListener('keydown', e => {
+  const k = e.key;
+  if (k === 'Escape' && calibrating) { calibrating = false; eyePts = null; eyes = []; clearDots(); showHint(''); restart(); return; }
+  if (k.toLowerCase() === 'e' && !calibrating) { startCalibration(); return; }
+  if (k.toLowerCase() === 'h') { document.body.classList.toggle('hidden'); return; }
+  const map = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+                '[': 'rotl', ']': 'rotr', '-': 'zout', '=': 'zin', '+': 'zin' };
+  if (map[k]) { e.preventDefault(); ACT[map[k]](); }
+});
+
+// ---------- loading / controls ----------
+function restart() { start = performance.now(); blinkT0 = -1; nextBlink = INTRO + FADE + 0.8; }
+function load(src, key) {
+  const im = new Image();
+  im.onload = () => {
+    img = im; iw = im.naturalWidth; ih = im.naturalHeight; imgKey = key;
+    msg.style.display = 'none'; W = innerWidth; H = innerHeight;
+    view = (key === CONFIG.image && CONFIG.view) || readLS('view:' + key) || defaultView();
+    view = Object.assign({ x: 0, y: 0, rot: 0, zoom: 1 }, view);
+    eyePts = (key === CONFIG.image && CONFIG.eyes) || readLS('eyes:' + key);
+    dirty = false; updateReadout(); build(); restart();
+    if (!eyePts) startCalibration(); else { calibrating = false; showHint(''); }
+  };
+  im.onerror = () => { msg.style.display = 'grid'; };
+  im.src = src;
+}
+
+addEventListener('pointermove', e => {
+  mouse.x = e.clientX; mouse.y = e.clientY;
+  if (!calibrating && !(e.target.closest && e.target.closest('.panel'))) spawnRipple(e.clientX, e.clientY);
+});
+document.addEventListener('pointerleave', () => { mouse.x = mouse.y = -9999; });
+addEventListener('resize', build);
+document.getElementById('size').oninput = e => { cell = +e.target.value; build(); };
+document.getElementById('contrast').oninput = e => { contrast = +e.target.value / 10; build(); };
+document.getElementById('bright').oninput = e => { bright = +e.target.value / 10; build(); };
+document.getElementById('glowamt').oninput = e => { glowAmt = +e.target.value / 10; };
+document.getElementById('wave').oninput = e => { waveAmp = +e.target.value * 0.9; };
+document.getElementById('blinksize').oninput = e => { blinkScale = +e.target.value / 10; setupEyes(); };
+document.getElementById('replay').onclick = restart;
+document.getElementById('seteyes').onclick = startCalibration;
+document.getElementById('blinknow').onclick = () => { if (!calibrating) { blinkT0 = -1; nextBlink = 0; } };
+document.getElementById('toggle').onclick = () => document.body.classList.toggle('hidden');
+document.getElementById('copy').onclick = () => {
+  const v = { x: +view.x.toFixed(4), y: +view.y.toFixed(4), rot: +view.rot.toFixed(2), zoom: +view.zoom.toFixed(3) };
+  const txt = `view: ${JSON.stringify(v)},\n  eyes: ${JSON.stringify(eyePts)}`;
+  if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
+  console.log('Paste into CONFIG:\n  ' + txt);
+  showHint('Copied. Paste into CONFIG in index.html:<br><code>' + txt + '</code>');
+  setTimeout(() => { if (!calibrating) showHint(''); }, 9000);
+};
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0];
+  if (f) load(URL.createObjectURL(f), 'upload-' + f.name);
+};
+
+document.getElementById('size').value = cell;
+document.getElementById('contrast').value = Math.round(contrast * 10);
+document.getElementById('wave').value = CONFIG.wave;
+document.getElementById('bright').value = Math.round(bright * 10);
+document.getElementById('glowamt').value = CONFIG.glow;
+load(CONFIG.image, CONFIG.image);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
